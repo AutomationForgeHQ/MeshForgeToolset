@@ -20,6 +20,7 @@ public class MeshForgeToolset : ModuleRules
 		PrivateDependencyModuleNames.AddRange(
 			new string[]
 			{
+				"Projects",         // IPluginManager, so GetToolsetVersion() reads the descriptor
 				"UnrealEd",
 				"AssetRegistry",    // finding mesh definitions by class
 			}

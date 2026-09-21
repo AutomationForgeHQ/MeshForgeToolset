@@ -2,7 +2,7 @@
 
 Exposes [MeshForge](https://github.com/AutomationForgeHQ/MeshForge) to agents through the Unreal toolset registry.
 
-**Version 0.2.2. Experimental.**
+<!-- forge:version -->**Version 0.3.0. Experimental.**<!-- /forge:version -->
 
 An adapter and nothing more. Every tool forwards to `UMeshForgeSubsystem`, which owns the pipeline;
 deleting this plugin changes nothing about how MeshForge behaves.
@@ -36,7 +36,14 @@ registry, and coupling to it would be backwards.
 | `ChooseImages` | Choose the main image and up to three extra views the mesh generator is shown. |
 | `RunPostProcessing` | Run a definition's post-processing chain (or one step of it), then re-import what comes out. The call that spends on a metered Post step. |
 | `ListPostInputs` | List saved post outputs, including older takes predating per-step history, so another input can be selected. |
+| `SendInteractiveStepCommand` | Work a step a person finishes - sculpting a garment in the editor - one command at a time. `help` lists a step's commands. |
 | `SetPostPipelines` | Set a definition's whole post-processing chain, in order, replacing whatever was there — order is the meaning. |
+| `MovePostStep` | Move one post step to another position, keeping its settings and runs. Refuses an order the chain could not run. |
+| `ListMeshWorkflows` | Every Mesh Workflow: which stages it uses, its post steps, and what it needs that this project lacks. Call before setting a definition up by hand. |
+| `ApplyMeshWorkflow` | Copy a workflow's stage switches, pipelines and post chain into a definition. Keeps the prompt, pictures, takes and the outputs of unchanged post steps. |
+| `SetStageEnabled` | Switch one of a definition's five stages on or off. |
+| `SaveDefinitionAsWorkflow` | Save a definition's setup as a new workflow asset. |
+| `RebuildDefinitionThumbnails` | Regenerate and save the Content Browser thumbnail of every definition under a folder. |
 | `ListJobs` | What MeshForge is doing right now, and what it recently finished. |
 
 Signatures are the schema: parameters and returns are `USTRUCT`s and enums rather than JSON

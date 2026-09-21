@@ -85,7 +85,15 @@ class MESHFORGETOOLSET_API UMeshForgeToolset : public UToolsetDefinition
 
 public:
 
-	virtual FString GetToolsetVersion() const override { return TEXT("0.2.2"); }
+	/**
+	 * The version an agent is told it is talking to, read from this plugin's own descriptor.
+	 *
+	 * Defined in the .cpp deliberately. UE_PLUGIN_NAME is a private UBT definition, correct
+	 * only inside this module; a body here in a public header would resolve it to whichever
+	 * plugin included the header. Nothing in this class is a second copy of the version, so
+	 * there is nothing here that can drift from it.
+	 */
+	virtual FString GetToolsetVersion() const override;
 
 	// ---------------------------------------------------------------------------------------------
 	// Discovery
@@ -243,15 +251,41 @@ public:
 	 * @param DefinitionPath Content path of the definition. It needs at least one enabled Post step.
 	 * @param StepIndex Zero-based index to run only that step with its configured input; -1 runs the chain.
 	 * Missing saved prerequisites are refused; they are never run implicitly. Call List Post Inputs to choose another input.
-	 * @return What the re-import produced, including anything that succeeded imperfectly.
+	 * @return What the re-import produced, including anything that succeeded imperfectly. A step that
+	 * makes an asset rather than a mesh - an inventory item - leaves this unchanged; its asset is the
+	 * newest entry in List Post Inputs.
 	 */
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
 	static UToolCallAsyncResultMeshImport* RunPostProcessing(const FString& DefinitionPath, int32 StepIndex = -1);
 
-	/** List saved post outputs, including older takes predating per-step history. Select a static asset
-	 * through ObjectTools on the step's InputMesh and set InputSource to SelectedMesh before running it. */
+	/** List saved post outputs, including older takes predating per-step history. Two ways to start a step
+	 * from one, both set through ObjectTools on the step. A fixed asset: set InputSource to SelectedMesh and
+	 * InputMesh to the asset - a static mesh for a geometry step, or whatever a native step accepts. A step's
+	 * run: set InputSource to StepOutput, InputStepId to the output's stepId, and InputTakeId to its takeId,
+	 * or empty to follow that step's latest run. The Mesh stage's finished takes are listed too, with step
+	 * "Mesh stage", no asset, and the stepId that names that stage: its takeId picks one take, and empty
+	 * follows the take selected in the Takes tab. */
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
 	static TArray<FMeshPostOutput> ListPostInputs(const FString& DefinitionPath);
+
+	/**
+	 * Work a step a person finishes - sculpting in the editor, say - without a mouse or a keyboard.
+	 *
+	 * Run Post Processing stops at such a step and waits. This sends it one command at a time: the words
+	 * are the step's own, and "help" lists them. A step that hands the mesh to another program, like Edit
+	 * in Blender, takes none. The command goes to the session the chain is waiting on, or else to the last
+	 * one the step started, so a sculpt left open before the editor closed can still be finished.
+	 *
+	 * A step with a window of its own takes commands too, with no session: the Garment Studio on a garment
+	 * fit step ("open" first, then pose, place, sculpt, wrap, finish).
+	 *
+	 * @param DefinitionPath Content path of the definition.
+	 * @param StepIndex Zero-based index of the step in the definition's post chain.
+	 * @param Command One command, with its arguments separated by spaces - "help" first.
+	 * @return The step's reply: what it did and where it stands.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
+	static FString SendInteractiveStepCommand(const FString& DefinitionPath, int32 StepIndex, const FString& Command);
 
 	/**
 	 * Set a definition's whole post-processing chain, in order, replacing whatever was there.
@@ -261,10 +295,12 @@ public:
 	 * removes. An add-one-step tool would let a chain be built in an order nobody stated.
 	 *
 	 * Class names come from List Pipelines with kind Post. An empty list clears the stage, which is
-	 * how a definition goes back to importing its mesh as generated.
+	 * how a definition goes back to importing its mesh as generated. A step another plugin registered
+	 * is listed there by its id - "NP_Clothing.ClothingItem" - and is passed here the same way.
 	 *
 	 * Creates the steps with their default settings; use the object property tools on the returned
-	 * paths to configure them, then Run Post Processing.
+	 * paths to configure them, then Run Post Processing. For a registered step the path returned is
+	 * its settings object, because that is where its settings live.
 	 *
 	 * @param DefinitionPath     Content path of the definition.
 	 * @param PipelineClassNames Class names in the order they should run. Empty clears the stage.
@@ -273,6 +309,22 @@ public:
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
 	static TArray<FString> SetPostPipelines(
 		const FString& DefinitionPath, const TArray<FString>& PipelineClassNames);
+
+	/**
+	 * Move one post-processing step to another position in the chain, keeping it as it is.
+	 *
+	 * Set Post Pipelines rebuilds the whole chain from fresh steps with default settings; this moves the
+	 * step itself, with its settings and its runs. A move the chain would refuse to run - a step that
+	 * works on geometry placed after one that makes an asset - is refused with the reason. The Post
+	 * stage goes stale, because order changes what the chain produces; every output is kept.
+	 *
+	 * @param DefinitionPath Content path of the definition.
+	 * @param FromIndex Zero-based position of the step to move.
+	 * @param ToIndex Zero-based position it should end up at.
+	 * @return The chain's step names in their new order.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
+	static TArray<FString> MovePostStep(const FString& DefinitionPath, int32 FromIndex, int32 ToIndex);
 
 	/**
 	 * Import a glTF already on disk, finished the same way a generated one is.
@@ -286,6 +338,20 @@ public:
 	 * @param Finish How to finish it - collision, lightmap UVs, Nanite, scale, pivot.
 	 * @return What the import produced, including anything that succeeded imperfectly.
 	 */
+	/**
+	 * Regenerate and save the Content Browser thumbnail of every Mesh Definition under a folder.
+	 *
+	 * A definition's tile shows its newest mesh, or its main image before anything is made. Use this
+	 * after a batch of definitions was made or changed outside a normal save, or to repair tiles saved
+	 * empty. Loads each definition and what it shows, so a folder of heavy meshes takes a while, and
+	 * saves every definition it touches.
+	 *
+	 * @param Folder Content folder to search recursively, e.g. "/Game/_Generated/Mesh/Definitions". Empty is /Game.
+	 * @return One line: how many were drawn, how many have nothing to show yet, and which rendered empty.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Definitions")
+	static FString RebuildDefinitionThumbnails(const FString& Folder);
+
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Import")
 	static FMeshImportOutcome ImportMeshFile(
 		const FString& AbsoluteFilePath,
@@ -314,6 +380,64 @@ public:
 	 */
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Pipelines")
 	static TArray<FMeshPipelineInfo> ListPipelines(EMeshPipelineKind Kind);
+
+	// ---------------------------------------------------------------------------------------------
+	// Workflows
+	// ---------------------------------------------------------------------------------------------
+
+	/**
+	 * Every Mesh Workflow in the project: a reusable setup of which stages a definition uses and what
+	 * they run.
+	 *
+	 * Call this before setting a definition up by hand - a workflow that already does the job sets the
+	 * stage switches, pipelines and post steps in one call.
+	 *
+	 * @param PathFilter Content path to search under. Empty searches everything, plugin content included.
+	 * @return One entry per workflow, with what it needs that this project lacks.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Workflows")
+	static TArray<FMeshWorkflowInfo> ListMeshWorkflows(const FString& PathFilter);
+
+	/**
+	 * Set a definition up from a Mesh Workflow: its stage switches, pipelines, post steps and, where the
+	 * workflow says so, finish settings are copied in. The prompt, pictures, Source Mesh, takes and
+	 * outputs are kept. Reapplying the same workflow keeps the history of post steps that are unchanged.
+	 *
+	 * Configure the copied pipelines afterwards with the object property tools; Get Mesh Definition's
+	 * workflow changes then lists what differs from the workflow.
+	 *
+	 * @param DefinitionPath Content path of the definition.
+	 * @param WorkflowPath Content path of the workflow, from List Mesh Workflows.
+	 * @return Slots that could not be filled - a preset from a plugin not installed. Empty when complete.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Workflows")
+	static TArray<FString> ApplyMeshWorkflow(const FString& DefinitionPath, const FString& WorkflowPath);
+
+	/**
+	 * Switch one of a definition's stages on or off.
+	 *
+	 * A stage that is off is not part of the definition: every tool refuses it, and editing its pipeline
+	 * marks nothing stale. Turn Concept off when the pictures come from elsewhere, Mesh off to work on a
+	 * Source Mesh, Import off to file takes without importing them.
+	 *
+	 * @param DefinitionPath Content path of the definition.
+	 * @param Stage Which stage.
+	 * @param bEnabled On or off.
+	 * @return The definition as it now stands.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Workflows")
+	static FMeshDefInfo SetStageEnabled(const FString& DefinitionPath, EMeshStage Stage, bool bEnabled);
+
+	/**
+	 * Save a definition's setup as a new Mesh Workflow: its stage switches, a copy of every pipeline and
+	 * post step, and its import settings. The definition is recorded as coming from it.
+	 *
+	 * @param DefinitionPath Content path of the definition.
+	 * @param AssetPath Where the workflow goes, e.g. "/Game/_Generated/Mesh/Workflows/WF_Garment". Must not exist.
+	 * @return The workflow's content path.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Workflows")
+	static FString SaveDefinitionAsWorkflow(const FString& DefinitionPath, const FString& AssetPath);
 
 	/**
 	 * Put a pipeline on one of a definition's stages, replacing whatever was there.

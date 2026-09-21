@@ -2,6 +2,8 @@
 
 #include "MeshDef.h"
 #include "MeshPostPipeline.h"
+#include "MeshRegisteredPostStep.h"
+#include "MeshWorkflow.h"
 #include "MeshForge.h"
 #include "MeshForgeSettings.h"
 #include "MeshForgeSubsystem.h"
@@ -16,6 +18,7 @@
 #include "Engine/StaticMesh.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Containers/Ticker.h"
+#include "Interfaces/IPluginManager.h"
 
 namespace MeshForgeToolsetPrivate
 {
@@ -72,6 +75,8 @@ namespace MeshForgeToolsetPrivate
 		Info.Path = Def->GetPathName();
 		Info.Name = Def->GetName();
 		Info.Prompt = Def->Prompt;
+		Info.ImagePrompt = Def->ConceptPipeline != nullptr ? Def->ConceptPipeline->Prompt : FString();
+		Info.MeshPrompt = Def->GetMeshPrompt();
 		Info.Status = Def->Status;
 		Info.ProviderId = Def->ProviderId;
 		Info.CandidateCount = Def->Candidates.Num();
@@ -84,6 +89,10 @@ namespace MeshForgeToolsetPrivate
 			: Def->SourceImage.ToString();
 
 		Info.ImportedMesh = Def->ImportedMesh.IsNull() ? FString() : Def->ImportedMesh.ToString();
+
+		Info.Stages = Def->StageSwitches;
+		Info.Workflow = Def->Workflow.IsNull() ? FString() : Def->Workflow.ToString();
+		Info.WorkflowChanges = Def->DescribeWorkflowChanges();
 
 		return Info;
 	}
@@ -449,7 +458,64 @@ TArray<FMeshPostOutput> UMeshForgeToolset::ListPostInputs(const FString& Definit
 {
 	UMeshForgeSubsystem* S = MeshForgeToolsetPrivate::RequireSubsystem();
 	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
-	return S && Def ? S->GetPostInputChoices(Def) : TArray<FMeshPostOutput>();
+	TArray<FMeshPostOutput> Choices = S && Def ? S->GetPostInputChoices(Def) : TArray<FMeshPostOutput>();
+
+	// The Mesh stage's takes, which a step reaches through StepOutput like any step's runs. Files, not
+	// assets, so they carry no Asset - which also keeps them out of anything that wants one.
+	if (Def != nullptr && Def->SourceMesh.IsNull())
+	{
+		for (int32 Index = Def->Candidates.Num() - 1; Index >= 0; --Index)
+		{
+			const FMeshCandidate& Take = Def->Candidates[Index];
+			if (!Take.IsUsable()) continue;
+			FMeshPostOutput& Output = Choices.AddDefaulted_GetRef();
+			Output.StepId     = UMeshPostPipeline::MeshStageSourceId;
+			Output.TakeId     = Take.MeshId;
+			Output.Step       = TEXT("Mesh stage");
+			Output.CreatedUtc = Take.GeneratedAt;
+		}
+	}
+	return Choices;
+}
+
+TArray<FString> UMeshForgeToolset::MovePostStep(const FString& DefinitionPath, int32 FromIndex, int32 ToIndex)
+{
+	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
+	if (Def == nullptr)
+	{
+		return TArray<FString>();
+	}
+
+	FString Error;
+	if (!Def->MovePostStep(FromIndex, ToIndex, Error))
+	{
+		UKismetSystemLibrary::RaiseScriptError(Error);
+		return TArray<FString>();
+	}
+
+	TArray<FString> Order;
+	for (const TObjectPtr<UMeshPostPipeline>& Step : Def->PostPipelines)
+	{
+		Order.Add(Step ? Step->GetStepDisplayName().ToString() : FString());
+	}
+	return Order;
+}
+
+FString UMeshForgeToolset::SendInteractiveStepCommand(const FString& DefinitionPath, int32 StepIndex, const FString& Command)
+{
+	UMeshForgeSubsystem* S = MeshForgeToolsetPrivate::RequireSubsystem();
+	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
+	if (S == nullptr || Def == nullptr)
+	{
+		return FString();
+	}
+
+	FString Reply;
+	if (!S->SendInteractiveCommand(Def, StepIndex, Command, Reply))
+	{
+		UKismetSystemLibrary::RaiseScriptError(Reply);
+	}
+	return Reply;
 }
 
 UToolCallAsyncResultMeshImport* UMeshForgeToolset::RunPostProcessing(const FString& DefinitionPath, int32 StepIndex)
@@ -549,6 +615,17 @@ FMeshImportOutcome UMeshForgeToolset::RefinishMesh(const FString& DefinitionPath
 	return Outcome;
 }
 
+FString UMeshForgeToolset::RebuildDefinitionThumbnails(const FString& Folder)
+{
+	UMeshForgeSubsystem* Subsystem = UMeshForgeSubsystem::Get();
+	if (Subsystem == nullptr)
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("MeshForge's subsystem is not available."));
+		return FString();
+	}
+	return Subsystem->RebuildDefinitionThumbnails(Folder);
+}
+
 FMeshImportOutcome UMeshForgeToolset::ImportMeshFile(
 	const FString& AbsoluteFilePath,
 	const FString& AssetName,
@@ -602,7 +679,9 @@ namespace MeshForgePipelineToolsPrivate
 
 			if (const UMeshForgePipeline* Default = Class->GetDefaultObject<UMeshForgePipeline>())
 			{
-				if (Default->GetKind() == Kind)
+				// The host for steps other plugins register is not a step itself; those are listed by id.
+				const UMeshPostPipeline* AsPost = Cast<UMeshPostPipeline>(Default);
+				if (Default->GetKind() == Kind && (AsPost == nullptr || AsPost->IsOfferedInPicker()))
 				{
 					Found.Add(Class);
 				}
@@ -615,6 +694,13 @@ namespace MeshForgePipelineToolsPrivate
 		});
 
 		return Found;
+	}
+
+	/** Steps other plugins registered, in display-name order. Empty when none are. */
+	static TArray<const FMeshForgePostStepType*> RegisteredPostSteps()
+	{
+		const FMeshForgeModule* Module = FMeshForgeModule::GetPtrIfLoaded();
+		return Module ? Module->GetPostStepTypes() : TArray<const FMeshForgePostStepType*>();
 	}
 
 	static FMeshImageInfo Describe(const UMeshDef* Def, const TSoftObjectPtr<UTexture2D>& Image)
@@ -680,7 +766,137 @@ TArray<FMeshPipelineInfo> UMeshForgeToolset::ListPipelines(EMeshPipelineKind Kin
 		Out.Add(Info);
 	}
 
+	if (Kind == EMeshPipelineKind::Post)
+	{
+		for (const FMeshForgePostStepType* Type : MeshForgePipelineToolsPrivate::RegisteredPostSteps())
+		{
+			FMeshPipelineInfo Info;
+			Info.ClassName   = Type->Id.ToString();
+			Info.DisplayName = FString::Printf(TEXT("%s (from %s)"), *Type->DisplayName.ToString(), *Type->OwningPlugin);
+			Info.ProviderId  = Type->Id;
+			Info.Kind        = MeshForgePipelineToolsPrivate::KindName(Kind);
+			Out.Add(Info);
+		}
+	}
+
 	return Out;
+}
+
+TArray<FMeshWorkflowInfo> UMeshForgeToolset::ListMeshWorkflows(const FString& PathFilter)
+{
+	TArray<FMeshWorkflowInfo> Result;
+
+	FARFilter Filter;
+	Filter.ClassPaths.Add(UMeshWorkflow::StaticClass()->GetClassPathName());
+	Filter.bRecursiveClasses = true;
+	if (!PathFilter.IsEmpty())
+	{
+		Filter.PackagePaths.Add(FName(*PathFilter));
+		Filter.bRecursivePaths = true;
+	}
+
+	TArray<FAssetData> Assets;
+	FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get().GetAssets(Filter, Assets);
+
+	for (const FAssetData& Asset : Assets)
+	{
+		const UMeshWorkflow* Workflow = Cast<UMeshWorkflow>(Asset.GetAsset());
+		if (Workflow == nullptr)
+		{
+			continue;
+		}
+
+		FMeshWorkflowInfo& Info = Result.AddDefaulted_GetRef();
+		Info.Path = Workflow->GetPathName();
+		Info.Name = Workflow->GetShownName().ToString();
+		Info.Description = Workflow->Description.ToString();
+		Info.Stages = Workflow->Stages;
+		Info.Missing = Workflow->DescribeMissingPresets();
+		for (const FMeshWorkflowPostSlot& Slot : Workflow->Post)
+		{
+			const UMeshPostPipeline* Step = UMeshWorkflow::Resolve(Slot.Pipeline, Slot.Preset);
+			Info.PostSteps.Add(Step ? Step->GetStepDisplayName().ToString() : FString(TEXT("(not installed)")));
+		}
+	}
+
+	return Result;
+}
+
+TArray<FString> UMeshForgeToolset::ApplyMeshWorkflow(const FString& DefinitionPath, const FString& WorkflowPath)
+{
+	TArray<FString> Notes;
+
+	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
+	if (Def == nullptr)
+	{
+		return Notes;
+	}
+
+	const UMeshWorkflow* Workflow = LoadObject<UMeshWorkflow>(nullptr, *WorkflowPath);
+	if (Workflow == nullptr)
+	{
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(
+			TEXT("No Mesh Workflow at '%s'. Call List Mesh Workflows for the valid paths."), *WorkflowPath));
+		return Notes;
+	}
+
+	FString Error;
+	if (!Def->ApplyWorkflow(Workflow, Notes, Error))
+	{
+		UKismetSystemLibrary::RaiseScriptError(Error);
+	}
+
+	return Notes;
+}
+
+FMeshDefInfo UMeshForgeToolset::SetStageEnabled(const FString& DefinitionPath, EMeshStage Stage, bool bEnabled)
+{
+	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
+	if (Def == nullptr)
+	{
+		return FMeshDefInfo();
+	}
+
+	if (Def->IsBusy())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("Wait for the current job to finish before switching a stage."));
+		return MeshForgeToolsetPrivate::Describe(Def);
+	}
+
+	Def->Modify();
+	Def->StageSwitches.Set(Stage, bEnabled);
+	Def->RefreshStaleness();
+	Def->MarkPackageDirty();
+
+	return MeshForgeToolsetPrivate::Describe(Def);
+}
+
+FString UMeshForgeToolset::SaveDefinitionAsWorkflow(const FString& DefinitionPath, const FString& AssetPath)
+{
+	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
+	if (Def == nullptr)
+	{
+		return FString();
+	}
+
+	FString Error;
+	UMeshWorkflow* Workflow = UMeshWorkflow::CreateFromDefinition(Def, AssetPath, Error);
+	if (Workflow == nullptr)
+	{
+		UKismetSystemLibrary::RaiseScriptError(Error);
+		return FString();
+	}
+
+	Def->Modify();
+	Def->Workflow = Workflow;
+	Def->MarkPackageDirty();
+
+	if (!Error.IsEmpty())
+	{
+		UKismetSystemLibrary::RaiseScriptError(Error);
+	}
+
+	return Workflow->GetPathName();
 }
 
 FString UMeshForgeToolset::SetPipeline(
@@ -728,12 +944,15 @@ FString UMeshForgeToolset::SetPipeline(
 
 	Def->Modify();
 
+	// The prompt carries across: it is what is being made, and switching provider must not lose it.
 	if (Stage == EMeshStage::Concept)
 	{
+		UMeshDef::CarryPrompt(Def->ConceptPipeline, Instance, Def->Prompt);
 		Def->ConceptPipeline = Cast<UMeshImagePipeline>(Instance);
 	}
 	else
 	{
+		UMeshDef::CarryPrompt(Def->MeshPipeline, Instance, Def->Prompt);
 		Def->MeshPipeline = Instance;
 	}
 
@@ -760,15 +979,26 @@ TArray<FString> UMeshForgeToolset::SetPostPipelines(
 		MeshForgePipelineToolsPrivate::ClassesOfKind(EMeshPipelineKind::Post);
 
 	// Resolved in full before anything is written, so a typo in the third name does not leave a
-	// definition holding the first two and a half-built chain nobody asked for.
-	TArray<UClass*> Resolved;
+	// definition holding the first two and a half-built chain nobody asked for. A name is a class, or
+	// the id of a step another plugin registered.
+	TArray<TPair<UClass*, FName>> Resolved;
+	const TArray<const FMeshForgePostStepType*> Registered = MeshForgePipelineToolsPrivate::RegisteredPostSteps();
 
 	for (const FString& Name : PipelineClassNames)
 	{
 		UClass* const* Match = Candidates.FindByPredicate(
 			[&Name](const UClass* Class) { return Class->GetName() == Name; });
 
-		if (Match == nullptr)
+		if (Match != nullptr)
+		{
+			Resolved.Emplace(*Match, NAME_None);
+			continue;
+		}
+
+		const FMeshForgePostStepType* const* Type = Registered.FindByPredicate(
+			[&Name](const FMeshForgePostStepType* Candidate) { return Candidate->Id.ToString() == Name; });
+
+		if (Type == nullptr)
 		{
 			UKismetSystemLibrary::RaiseScriptError(FString::Printf(
 				TEXT("No post-processing pipeline called %s. Call List Pipelines with kind Post for "
@@ -776,18 +1006,30 @@ TArray<FString> UMeshForgeToolset::SetPostPipelines(
 			return Created;
 		}
 
-		Resolved.Add(*Match);
+		Resolved.Emplace(nullptr, (*Type)->Id);
 	}
 
 	Def->Modify();
 	Def->PostPipelines.Reset();
 
-	for (UClass* Class : Resolved)
+	for (const TPair<UClass*, FName>& Entry : Resolved)
 	{
+		if (Entry.Key == nullptr)
+		{
+			// A registered step is configured through its settings object, so that is the path handed back.
+			FString Error;
+			if (UMeshRegisteredPostStep* Step = UMeshRegisteredPostStep::Create(Def, Entry.Value, Error))
+			{
+				Def->PostPipelines.Add(Step);
+				Created.Add(Step->Settings ? Step->Settings->GetPathName() : Step->GetPathName());
+			}
+			continue;
+		}
+
 		// Outered to the definition, which is what makes each step a subobject saved inside that
 		// asset rather than a shared one.
 		if (UMeshPostPipeline* Step =
-				NewObject<UMeshPostPipeline>(Def, Class, NAME_None, RF_Transactional))
+				NewObject<UMeshPostPipeline>(Def, Entry.Key, NAME_None, RF_Transactional))
 		{
 			Def->PostPipelines.Add(Step);
 			Created.Add(Step->GetPathName());
@@ -984,4 +1226,13 @@ TArray<FMeshForgeJob> UMeshForgeToolset::ListJobs()
 {
 	UMeshForgeSubsystem* Subsystem = MeshForgeToolsetPrivate::RequireSubsystem();
 	return Subsystem ? Subsystem->GetJobs() : TArray<FMeshForgeJob>();
+}
+
+FString UMeshForgeToolset::GetToolsetVersion() const
+{
+	// The descriptor is the version. Reading it here rather than repeating it means there is no
+	// second copy to keep true - and no window, between a bump and a fix, where an agent is told
+	// a number the package does not carry.
+	const TSharedPtr<IPlugin> Plugin = IPluginManager::Get().FindPlugin(TEXT(UE_PLUGIN_NAME));
+	return Plugin.IsValid() ? Plugin->GetDescriptor().VersionName : FString();
 }
