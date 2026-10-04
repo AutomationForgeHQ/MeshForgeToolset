@@ -2,7 +2,7 @@
 
 Exposes [MeshForge](https://github.com/AutomationForgeHQ/MeshForge) to agents through the Unreal toolset registry.
 
-<!-- forge:version -->**Version 0.3.0. Experimental.**<!-- /forge:version -->
+<!-- forge:version -->**Version 0.3.1. Experimental.**<!-- /forge:version -->
 
 An adapter and nothing more. Every tool forwards to `UMeshForgeSubsystem`, which owns the pipeline;
 deleting this plugin changes nothing about how MeshForge behaves.
