@@ -8,6 +8,12 @@ not for the commit log.
 Headings are `## <x.y.z> — <date>`. Use `Added` / `Changed` / `Fixed` / `Compatibility` /
 `Known issues`, only the ones that apply.
 
+## 0.3.2 — 2026-12-01
+
+### Compatibility
+- Rebuilt for MeshForge 0.3.4, whose public headers changed. Needs MeshForge 0.3.4; update the two
+  together.
+
 ## 0.3.1 — 2026-10-04
 
 ### Changed
