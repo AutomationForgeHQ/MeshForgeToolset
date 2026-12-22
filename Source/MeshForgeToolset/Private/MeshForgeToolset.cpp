@@ -2,6 +2,7 @@
 
 #include "MeshDef.h"
 #include "MeshPostPipeline.h"
+#include "MeshPartSplitter.h"
 #include "MeshRegisteredPostStep.h"
 #include "MeshWorkflow.h"
 #include "MeshForge.h"
@@ -501,6 +502,66 @@ TArray<FString> UMeshForgeToolset::MovePostStep(const FString& DefinitionPath, i
 	return Order;
 }
 
+namespace MeshForgeToolsetPrivate
+{
+	/** The definition's Part Pivots step, or a script error saying how to add one. */
+	static UMeshPartPivotsPipeline* RequirePartPivots(UMeshDef* Def)
+	{
+		if (Def == nullptr) return nullptr;
+		for (UMeshPostPipeline* Step : Def->PostPipelines)
+		{
+			if (UMeshPartPivotsPipeline* Pivots = Cast<UMeshPartPivotsPipeline>(Step)) return Pivots;
+		}
+		UKismetSystemLibrary::RaiseScriptError(FString::Printf(TEXT("'%s' has no Part Pivots step. Add one with Set Post "
+			"Pipelines (\"MeshPartPivotsPipeline\"), after Split into Parts (\"MeshSplitPartsPipeline\")."), *Def->GetName()));
+		return nullptr;
+	}
+}
+
+TArray<FMeshPartPivot> UMeshForgeToolset::ListPartPivots(const FString& DefinitionPath)
+{
+	const UMeshPartPivotsPipeline* Pivots = MeshForgeToolsetPrivate::RequirePartPivots(MeshForgeToolsetPrivate::RequireDef(DefinitionPath));
+	return Pivots ? Pivots->Parts : TArray<FMeshPartPivot>();
+}
+
+TArray<FMeshPartPivot> UMeshForgeToolset::SetPartPivot(const FString& DefinitionPath, const FString& PartName,
+	EMeshPartPivotPreset Preset, FVector Offset)
+{
+	UMeshDef* Def = MeshForgeToolsetPrivate::RequireDef(DefinitionPath);
+	UMeshPartPivotsPipeline* Pivots = MeshForgeToolsetPrivate::RequirePartPivots(Def);
+	if (Pivots == nullptr)
+	{
+		return TArray<FMeshPartPivot>();
+	}
+	if (PartName.IsEmpty())
+	{
+		UKismetSystemLibrary::RaiseScriptError(TEXT("No part name was given. Call List Part Pivots for the names."));
+		return Pivots->Parts;
+	}
+
+	Def->Modify();
+	Pivots->Modify();
+	FMeshPartPivot* Row = Pivots->Parts.FindByPredicate([&PartName](const FMeshPartPivot& Existing)
+		{ return Existing.PartName.Equals(PartName, ESearchCase::IgnoreCase); });
+	if (Row == nullptr)
+	{
+		// A part the last run did not have, or no run yet: the row waits for a part of that name.
+		Row = &Pivots->Parts.AddDefaulted_GetRef();
+		Row->PartName = PartName;
+	}
+	Row->Pivot = Preset;
+	Row->Offset = Offset;
+
+	// A row only counts in Per part - or, for the main part, in Same as main part, where it moves the shared pivot.
+	const bool bMainInShared = Pivots->Mode == EMeshPartPivotMode::SharedWithMain && Row->bMainPart;
+	if (Pivots->Mode != EMeshPartPivotMode::PerPart && !bMainInShared)
+	{
+		Pivots->Mode = EMeshPartPivotMode::PerPart;
+	}
+	Def->MarkPackageDirty();
+	return Pivots->Parts;
+}
+
 FString UMeshForgeToolset::SendInteractiveStepCommand(const FString& DefinitionPath, int32 StepIndex, const FString& Command)
 {
 	UMeshForgeSubsystem* S = MeshForgeToolsetPrivate::RequireSubsystem();
@@ -745,6 +806,12 @@ namespace MeshForgePipelineToolsPrivate
 
 		return Info;
 	}
+}
+
+TArray<FMeshPartSplitterInfo> UMeshForgeToolset::ListPartSplitters()
+{
+	// The registry already describes itself; this only forwards it, so the toolset holds no vendor logic.
+	return FMeshPartSplitters::Describe();
 }
 
 TArray<FMeshPipelineInfo> UMeshForgeToolset::ListPipelines(EMeshPipelineKind Kind)

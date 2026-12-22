@@ -9,9 +9,11 @@
 
 Exposes [MeshForge](https://github.com/AutomationForgeHQ/MeshForge) to agents through the Unreal toolset registry.
 
-<!-- forge:version -->**Version 0.3.2. Experimental.**<!-- /forge:version -->
+<!-- forge:version -->**Version 0.3.3. Experimental.**<!-- /forge:version -->
 
-An adapter and nothing more. Every tool forwards to `UMeshForgeSubsystem`, which owns the pipeline;
+Needs MeshForge 0.3.5 or newer. Update both together.
+
+An adapter and nothing more. Every tool forwards to MeshForge, which owns the pipeline;
 deleting this plugin changes nothing about how MeshForge behaves.
 
 ## Why it is a separate plugin
@@ -37,6 +39,7 @@ registry, and coupling to it would be backwards.
 | `RefinishMesh` | Re-apply collision, scale, pivot, Nanite and lightmap UVs. Free. |
 | `ImportMeshFile` | Import a `.glb`/`.gltf` already on disk — a web tool, a scan, a colleague's file — finished the same way a generated mesh is. |
 | `ListPipelines` | Every pipeline class a stage could be set to, with what it costs and what it can be told. Call before `SetPipeline`. |
+| `ListPartSplitters` | Every part splitter the Split into Parts step can use (Meshy, Tripo, Lux3D with MeshForgeCloud): id, whether it is available and why not, what it accepts, its cost and its settings class. Set the step's `Provider` to one of the ids. |
 | `SetPipeline` | Put a pipeline on one of a definition's stages, replacing whatever was there. Marks later stages stale without discarding what they produced. |
 | `DrawConceptImage` | Draw a reference image through a definition's concept pipeline. The largest quality lever in the pipeline, and spends on a hosted pipeline. |
 | `ListDefinitionImages` | Every picture a definition holds, and which of them its generator is shown. |
@@ -46,6 +49,8 @@ registry, and coupling to it would be backwards.
 | `SendInteractiveStepCommand` | Work a step a person finishes - sculpting a garment in the editor - one command at a time. `help` lists a step's commands. |
 | `SetPostPipelines` | Set a definition's whole post-processing chain, in order, replacing whatever was there — order is the meaning. |
 | `MovePostStep` | Move one post step to another position, keeping its settings and runs. Refuses an order the chain could not run. |
+| `ListPartPivots` | The rows of a definition's Part Pivots step: each part's preset, offset, static mesh and location in the assembly, and which part is the main one. Empty before the first run. |
+| `SetPartPivot` | Set one part's pivot by name: a preset such as `BackEdgeBottom` for a lid, and an offset in centimetres. Switches the step to Per part, except when it moves the main part's pivot in Same as main part. Used the next time the step runs. |
 | `ListMeshWorkflows` | Every Mesh Workflow: which stages it uses, its post steps, and what it needs that this project lacks. Call before setting a definition up by hand. |
 | `ApplyMeshWorkflow` | Copy a workflow's stage switches, pipelines and post chain into a definition. Keeps the prompt, pictures, takes and the outputs of unchanged post steps. |
 | `SetStageEnabled` | Switch one of a definition's five stages on or off. |

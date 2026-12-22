@@ -7,6 +7,8 @@
 #include "ToolsetRegistry/ToolCallAsyncResult.h"
 #include "MeshForgeToolsetTypes.h"
 #include "MeshForgePipeline.h"
+#include "MeshPartPivotsPipeline.h"
+#include "MeshPartSplitter.h"
 #include "MeshForgeToolset.generated.h"
 
 /**
@@ -327,17 +329,34 @@ public:
 	static TArray<FString> MovePostStep(const FString& DefinitionPath, int32 FromIndex, int32 ToIndex);
 
 	/**
-	 * Import a glTF already on disk, finished the same way a generated one is.
+	 * The pivot rows of a definition's Part Pivots step: one per part of the last run, with the preset that
+	 * was used (Auto rows show what Auto chose), the offset, whether it is the main part, where the part sits
+	 * in the assembly (cm) and its static mesh. Placing every mesh at its AssembledLocation, unrotated, rebuilds
+	 * the object. Empty before the first run. Refused when the definition has no Part Pivots step - add one
+	 * with Set Post Pipelines ("MeshPartPivotsPipeline").
 	 *
-	 * No provider and no generation - use this for a mesh somebody already has, from a web tool, a
-	 * scan, or a colleague. It gets the same collision, lightmap UVs, Nanite decision, scale and
-	 * pivot as anything MeshForge generates.
-	 *
-	 * @param AbsoluteFilePath A .glb or .gltf on disk. Anything else is refused.
-	 * @param AssetName Name for the static mesh. Empty takes the file's own name.
-	 * @param Finish How to finish it - collision, lightmap UVs, Nanite, scale, pivot.
-	 * @return What the import produced, including anything that succeeded imperfectly.
+	 * @param DefinitionPath Content path of the definition.
 	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
+	static TArray<FMeshPartPivot> ListPartPivots(const FString& DefinitionPath);
+
+	/**
+	 * Set one part's pivot on the definition's Part Pivots step, and switch the step to Per part so the row is
+	 * used. In "Same as main part" mode, setting the main part's row keeps that mode and moves the shared pivot.
+	 * Takes effect the next time the step runs (Run Post Processing with its index); nothing is re-imported now.
+	 *
+	 * @param DefinitionPath Content path of the definition.
+	 * @param PartName The part's name as List Part Pivots gives it - the node name in the scene file.
+	 * @param Preset Center, Bottom, Top, an edge (BackEdge, FrontEdge, LeftEdge, RightEdge for the top edge;
+	 * BackEdgeBottom ... RightEdgeBottom for the bottom edge, where a lid hinges), a corner such as TopBackLeft,
+	 * Origin, SameAsMain, or Auto. Front is +X, Left is -Y.
+	 * @param Offset Centimetres added after the preset, in the assembled object's space.
+	 * @return The rows as they now stand.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
+	static TArray<FMeshPartPivot> SetPartPivot(const FString& DefinitionPath, const FString& PartName,
+		EMeshPartPivotPreset Preset, FVector Offset);
+
 	/**
 	 * Regenerate and save the Content Browser thumbnail of every Mesh Definition under a folder.
 	 *
@@ -352,6 +371,18 @@ public:
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Definitions")
 	static FString RebuildDefinitionThumbnails(const FString& Folder);
 
+	/**
+	 * Import a glTF already on disk, finished the same way a generated one is.
+	 *
+	 * No provider and no generation - use this for a mesh somebody already has, from a web tool, a
+	 * scan, or a colleague. It gets the same collision, lightmap UVs, Nanite decision, scale and
+	 * pivot as anything MeshForge generates.
+	 *
+	 * @param AbsoluteFilePath A .glb or .gltf on disk. Anything else is refused.
+	 * @param AssetName Name for the static mesh. Empty takes the file's own name.
+	 * @param Finish How to finish it - collision, lightmap UVs, Nanite, scale, pivot.
+	 * @return What the import produced, including anything that succeeded imperfectly.
+	 */
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Import")
 	static FMeshImportOutcome ImportMeshFile(
 		const FString& AbsoluteFilePath,
@@ -380,6 +411,20 @@ public:
 	 */
 	UFUNCTION(meta = (AICallable), Category = "MeshForge|Pipelines")
 	static TArray<FMeshPipelineInfo> ListPipelines(EMeshPipelineKind Kind);
+
+	/**
+	 * Every part splitter the "Split into Parts" post step can use, and whether each can run now.
+	 *
+	 * Call this before adding or configuring Split into Parts (class MeshSplitPartsPipeline). Set the
+	 * step's Provider to an Id from here, or leave it empty for the automatic choice; its Options then
+	 * take the OptionsClass named here. A splitter whose Accepts is OwnTakesOnly (Meshy) splits only its
+	 * own generated takes and uploads nothing; AnyMesh ones (Tripo, Lux3D) upload a mesh they do not hold,
+	 * which needs the step's bApproveUpload. Every run needs bApproveCreditSpend.
+	 *
+	 * @return One entry per registered splitter, available or not, with the reason when not.
+	 */
+	UFUNCTION(meta = (AICallable), Category = "MeshForge|Post")
+	static TArray<FMeshPartSplitterInfo> ListPartSplitters();
 
 	// ---------------------------------------------------------------------------------------------
 	// Workflows

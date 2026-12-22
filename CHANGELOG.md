@@ -8,6 +8,22 @@ not for the commit log.
 Headings are `## <x.y.z> — <date>`. Use `Added` / `Changed` / `Fixed` / `Compatibility` /
 `Known issues`, only the ones that apply.
 
+## 0.3.3 — 2026-12-22
+
+### Added
+- **List Part Pivots** and **Set Part Pivot.** Read a definition's Part Pivots rows - each part's preset,
+  offset, mesh and assembled location - and set one part's pivot by name, which switches the step to Per
+  part so the next run uses it. Lid hinges use the bottom-edge presets (`BackEdgeBottom` and the like).
+- **List Part Splitters.** Tells an agent which providers MeshForge's Split into Parts step can use
+  right now, what each accepts and costs, and why one is unavailable.
+
+### Fixed
+- A packaged game from a Blueprint-only project with this plugin enabled no longer stops at start with
+  "The missing dependency is ToolsetRegistry": the agent-tools dependency is now limited to the editor.
+
+### Compatibility
+- Needs MeshForge 0.3.5 or newer. Update both together.
+
 ## 0.3.2 — 2026-12-01
 
 ### Compatibility
